@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
+  <meta name="omniaqua-api" content="">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OmniAqua | Painel de dosagem</title>
@@ -78,6 +79,11 @@
   aria-live="polite">
 </div>
 
+    <details class="painel-agendamentos">
+      <summary>Configurar Wi-Fi da ESP</summary>
+      <p>Conecte o celular à rede OmniAqua da placa. O monitor serial informa o nome e a senha dessa rede.</p>
+      <p>Abra <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">o portal da ESP</a> para salvar o Wi-Fi e o endereço do Mosquitto.</p>
+    </details>
   </main>
   <div id="aviso" role="status" aria-live="polite" aria-atomic="true"></div>
 
