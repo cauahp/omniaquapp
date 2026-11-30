@@ -52,13 +52,7 @@ CREATE INDEX IF NOT EXISTS idx_historico_data ON historico_dosagens (disparado_e
 -- ========================================================
 INSERT INTO bombas (id, nome, solucao, cor, pino_gpio, vazao_ml_min, capacidade_recipiente_ml, volume_restante_ml)
 VALUES 
-    (1, 'Bomba 1', 'Solução A (Cálcio)', '#74e3d2', 5, 60.00, 1000.00, 950.00),
-    (2, 'Bomba 2', 'Solução B (Alcalinidade)', '#94cfff', 4, 60.00, 1000.00, 950.00),
-    (3, 'Bomba 3', 'Solução C (Magnésio)', '#c3b4fa', 14, 60.00, 1000.00, 950.00)
+    (1, 'Bomba 1', 'CA (Cálcio)', '#74e3d2', 5, 60.00, 1000.00, 950.00),
+    (2, 'Bomba 2', 'KH (Reserva alcalina)', '#94cfff', 4, 60.00, 1000.00, 950.00),
+    (3, 'Bomba 3', 'MG (Magnésio)', '#c3b4fa', 14, 60.00, 1000.00, 950.00)
 ON CONFLICT (id) DO NOTHING;
-
--- Agendamento inicial de teste para a Bomba 1 às 08:00
-INSERT INTO agendamentos (bomba_id, volume_ml, horario, dias_semana)
-VALUES (1, 5.00, '08:00:00', 'ALL')
-ON CONFLICT DO NOTHING;
-

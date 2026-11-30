@@ -1,0 +1,6 @@
+backend/
+firmware/
+mosquitto/
+output/
+dist/
+.env*

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DNSServer.h>
 #include <ESP8266WebServer.h>
 #include <LittleFS.h>
 
@@ -10,12 +11,13 @@ struct ConfigRede {
 
 ConfigRede rede{WIFI_SSID, WIFI_PASSWORD, MQTT_HOST, MQTT_USER, MQTT_PASS, MQTT_PORT};
 ESP8266WebServer portal(80);
+DNSServer dnsPortal;
 bool portalAtivo = false, armazenamentoDisponivel = false;
 unsigned long reiniciarEm = 0;
 
 bool configValida(const ConfigRede &c) {
   return c.ssid.length() && c.ssid.length() <= 32 &&
-    c.senha.length() <= 64 && c.host.length() && c.host.length() <= 253 &&
+    c.senha.length() <= 64 && c.host.length() <= 253 &&
     c.host.indexOf('/') < 0 && c.host.indexOf(':') < 0 && c.host.indexOf(' ') < 0 &&
     c.usuario.length() <= 128 && c.senhaMqtt.length() <= 128 && c.porta;
 }
@@ -55,7 +57,9 @@ bool abrirPortal() {
   char senhaTemporaria[17];
   snprintf(senhaTemporaria, sizeof(senhaTemporaria), "%08x%08x",
     (unsigned)os_random(), (unsigned)os_random());
-#ifdef SENHA_PORTAL
+#ifdef OMNIAQUA_NUVEM
+  const char *senhaPortal = NUVEM_SENHA_PORTAL;
+#elif defined(SENHA_PORTAL)
   const char *senhaPortal = SENHA_PORTAL;
 #else
   const char *senhaPortal = senhaTemporaria;
@@ -65,28 +69,71 @@ bool abrirPortal() {
     WiFi.setAutoReconnect(true);
     return false;
   }
-  Serial.printf("Portal: %s, senha: %s, http://192.168.4.1\n", nome.c_str(), senhaPortal);
+  const IPAddress ipPortal = WiFi.softAPIP();
+  const String enderecoPortal = String("http://") + ipPortal.toString() + "/";
+  dnsPortal.start(53, "*", ipPortal);
+  Serial.printf("Portal: %s, senha: %s, %s\n", nome.c_str(), senhaPortal,
+    enderecoPortal.c_str());
+  portal.onNotFound([enderecoPortal] {
+    if (portal.method() != HTTP_GET && portal.method() != HTTP_HEAD) {
+      portal.send(404, "text/plain", "Pagina nao encontrada.");
+      return;
+    }
+    // Redireciona as checagens HTTP de conectividade do celular para o portal.
+    portal.sendHeader("Cache-Control", "no-store");
+    portal.sendHeader("Location", enderecoPortal);
+    portal.send(302, "text/plain", "");
+  });
   portal.on("/", HTTP_GET, [] {
     portal.sendHeader("Cache-Control", "no-store");
-    portal.send(200, "text/html; charset=utf-8", R"HTML(
+    static const char pagina[] PROGMEM = R"HTML(
 <!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Configurar OmniAqua</title>
-<h1>Configurar OmniAqua</h1>
+<title>Conectar OmniAqua</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;background:#ecf6f5;color:#102e38;font:16px/1.5 system-ui,sans-serif}
+main{max-width:440px;margin:auto;padding:clamp(18px,5vw,30px);background:#fff;border:1px solid #cce3e1;border-radius:24px;box-shadow:0 12px 36px #15475412}
+.brand{color:#006a66;font-weight:750;margin:0 0 12px}
+h1{margin:0;font-size:1.75rem;line-height:1.2}
+p{margin:8px 0 18px;color:#48636c}
+label{display:block;margin:14px 0;font-weight:650}
+input,select,button{width:100%;min-height:46px;font:inherit;border-radius:12px}
+input,select{margin-top:5px;border:1px solid #a9c6c5;background:#f7fbfb;color:#102e38;padding:8px 12px}
+button{font-weight:700;cursor:pointer;border:0}
+button:disabled{opacity:.55;cursor:wait}
+.scan{background:#dff2ef;color:#005b56}
+.primary{background:#006a66;color:#fff;margin-top:18px}
+details{border-top:1px solid #dce9e8;padding-top:14px;margin-top:20px}
+summary{cursor:pointer;color:#315b63;font-weight:650}
+#busca-status{display:block;margin-top:6px;font-size:.875rem;color:#48636c}
+</style>
+<body><main>
+<p class="brand">OmniAqua</p>
+<h1>Conectar ao Wi-Fi</h1>
+<p>Escolha uma rede de 2,4 GHz para o seu OmniAqua.</p>
 <form method="post" action="/rede" autocomplete="off">
-<p><button type="button" id="buscar">Buscar redes</button>
-<span id="busca-status" role="status"></span></p>
-<p id="lista-redes" hidden><label>Redes encontradas
+<button class="scan" type="button" id="buscar">Buscar redes</button>
+<span id="busca-status" role="status"></span>
+<div id="lista-redes" hidden><label>Redes encontradas
 <select id="redes"><option value="">Escolha uma rede</option></select>
-</label></p>
-<p><label>Rede Wi-Fi (SSID) <input id="ssid" name="ssid" maxlength="32" required></label></p>
-<p><label>Senha do Wi-Fi <input name="senha" type="password" maxlength="64"></label></p>
-<p><label>IP ou nome do Mosquitto <input name="host" maxlength="253" required></label></p>
-<p><label>Porta MQTT <input name="porta" type="number" value="1883" min="1" max="65535" required></label></p>
-<p><label>Usuário MQTT <input name="usuario" maxlength="128"></label></p>
-<p><label>Senha MQTT <input name="senhaMqtt" type="password" maxlength="128"></label></p>
-<button>Salvar e reiniciar</button>
-</form>
+</label></div>
+<label>Nome da rede<input id="ssid" name="ssid" maxlength="32" autocapitalize="none" spellcheck="false" required></label>
+<label>Senha do Wi-Fi<input name="senha" type="password" maxlength="64"></label>
+)HTML"
+#ifndef OMNIAQUA_NUVEM
+R"HTML(<details>
+<summary>Configurações avançadas</summary>
+<p>Para configurar o servidor de dosagem na bancada. Deixe o endereço em branco para manter o servidor atual.</p>
+<label>Endereço do Mosquitto<input name="host" maxlength="253" autocapitalize="none" spellcheck="false"></label>
+<label>Porta MQTT<input name="porta" inputmode="numeric" placeholder="1883"></label>
+<label>Usuário MQTT<input name="usuario" maxlength="128"></label>
+<label>Senha MQTT<input name="senhaMqtt" type="password" maxlength="128"></label>
+</details>)HTML"
+#endif
+R"HTML(
+<button class="primary">Salvar Wi-Fi</button>
+</form></main>
 <script>
 const buscar = document.getElementById('buscar');
 const redes = document.getElementById('redes');
@@ -119,7 +166,8 @@ buscar.addEventListener('click', async () => {
     buscar.disabled = false;
   }
 });
-</script></html>)HTML");
+</script></body></html>)HTML";
+    portal.send_P(200, PSTR("text/html; charset=utf-8"), pagina);
   });
   portal.on("/redes", HTTP_POST, [] {
     portal.sendHeader("Cache-Control", "no-store");
@@ -151,11 +199,26 @@ buscar.addEventListener('click', async () => {
       portal.send(409, "text/plain", "Reinicio em andamento.");
       return;
     }
-    String porta = portal.arg("porta");
-    long numero = porta.toInt();
-    ConfigRede nova{portal.arg("ssid"), portal.arg("senha"), portal.arg("host"),
-      portal.arg("usuario"), portal.arg("senhaMqtt"), uint16_t(numero)};
-    if (porta != String(numero) || numero < 1 || numero > 65535 || !configValida(nova)) {
+    ConfigRede nova = rede;
+    nova.ssid = portal.arg("ssid");
+    nova.senha = portal.arg("senha");
+#ifndef OMNIAQUA_NUVEM
+    String host = portal.arg("host");
+    host.trim();
+    if (host.length()) {
+      const String porta = portal.arg("porta");
+      const long numero = porta.length() ? porta.toInt() : rede.porta;
+      if (numero < 1 || numero > 65535 || (porta.length() && porta != String(numero))) {
+        portal.send(400, "text/plain; charset=utf-8", "Informe uma porta MQTT válida.");
+        return;
+      }
+      nova.host = host;
+      nova.porta = uint16_t(numero);
+      nova.usuario = portal.arg("usuario");
+      nova.senhaMqtt = portal.arg("senhaMqtt");
+    }
+#endif
+    if (!configValida(nova)) {
       portal.send(400, "text/plain", "Confira os campos de rede e MQTT.");
       return;
     }

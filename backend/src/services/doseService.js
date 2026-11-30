@@ -85,6 +85,7 @@ export async function reservarDosagem(
 
     await client.query("COMMIT");
 
+    programarVerificacao();
     return {
       comandoId,
       volume,
@@ -110,6 +111,7 @@ export async function confirmarDosagem(
     "CONCLUIDO",
     "FALHA",
     "ERRO_DISPOSITIVO_OCUPADO",
+    "ERRO_FILA_CHEIA",
     "ERRO_PARAMETRO_INVALIDO",
     "ERRO_BOMBA_NAO_ENCONTRADA"
   ];
@@ -226,34 +228,19 @@ export async function verificarDosagensPendentes() {
   }
 }
 
-// Inicializa o monitoramento periódico.
-export function iniciarMonitoramentoDosagens() {
-  let verificando = false;
-
-  async function verificar() {
-    if (verificando) return;
-
-    verificando = true;
-
+// Há uma única dose em andamento. Cada reserva ganha uma verificação após o prazo.
+function programarVerificacao() {
+  setTimeout(async () => {
     try {
       await verificarDosagensPendentes();
-
     } catch (erro) {
-      console.error(
-        "[Monitoramento] Erro:",
-        erro.message
-      );
-
-    } finally {
-      verificando = false;
+      console.error("[Monitoramento]", erro.message);
+      programarVerificacao();
     }
-  }
+  }, 42000).unref();
+}
 
-  verificar();
-
-  setInterval(verificar, 2000);
-
-  console.log(
-    "[Monitoramento] Verificação de dosagens pendentes iniciada."
-  );
+export function iniciarMonitoramentoDosagens() {
+  // Cobre inclusive doses reservadas pouco antes de reiniciar o serviço.
+  programarVerificacao();
 }

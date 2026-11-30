@@ -1,6 +1,7 @@
 
 export default class PumpService {
-  constructor(apiUrl = "http://localhost:3000/api") {
+  constructor(apiUrl = document.querySelector('meta[name="omniaqua-api"]')?.content ||
+    (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? "http://localhost:3000/api" : "")) {
     this.apiUrl = apiUrl;
   }
 
@@ -58,6 +59,7 @@ validateDose(id, volume) {
 
   // Centraliza as requisições HTTP e o tratamento de erros.
   async request(endpoint, options = {}) {
+    if (!this.apiUrl) throw new Error("Configure a URL da API para conectar o painel.");
     let resposta;
 
     try {

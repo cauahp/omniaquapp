@@ -23,7 +23,7 @@ export default class FeedbackView {
   }
 
   showDose(id, volume) {
-    this.showMessage(`Bomba ${id} acionada com ${volume.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ml`);
+    this.showMessage(`Comando enviado à bomba ${id} para dosar ${volume.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ml`);
     if (this.movimentoReduzido.matches) return;
 
     const liquido = document.querySelector(`#reservatorio-${id} .liquido`);

@@ -13,6 +13,8 @@ import {
 } from "../config/mqtt.js";
 import { validarDosagem } from "../services/calibrationService.js";
 
+import { invalidarHorarios } from "../services/schedulerService.js";
+
 const router = Router();
 
 // ========================================================
@@ -253,6 +255,7 @@ router.post("/agendamentos", async (req, res) => {
       [id, volume, horario, dias]
     );
 
+    invalidarHorarios();
     res.status(201).json(result.rows[0]);
 
   } catch (error) {
@@ -277,6 +280,7 @@ router.delete("/agendamentos/:id", async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ erro: "Agendamento não encontrado." });
     }
+    invalidarHorarios();
     res.json({ sucesso: true, id_removido: id });
   } catch (error) {
     res.status(500).json({ erro: "Falha ao remover agendamento", detalhe: error.message });

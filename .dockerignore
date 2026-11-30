@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!backend/
+!backend/package*.json
+!backend/src/
+!backend/src/**
+!backend/database/
+!backend/database/schema.sql
+!backend/scripts/
+!backend/scripts/iniciar-nuvem.js
+!scripts/
+!scripts/build-frontend.cjs
+!index.html
+!css/
+!css/**
+!js/
+!js/**
