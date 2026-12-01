@@ -1,236 +1,186 @@
-/**
- * OmniAqua - Firmware Oficial ESP8266
- * Projeto: Dosador Automatizado para Aquários
- * Arquitetura: MQTT Subscriber Não-Bloqueante com ArduinoJson e Fail-Safe
- */
-
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
-
-// Se existir config.h utiliza, senão recorre aos padrões de fallback
-#if __has_include("config.h")
-  #include "config.h"
+#include <Ticker.h>
+#include <time.h>
+extern "C" {
+#include <user_interface.h>
+}
+#if __has_include("omniaqua.secrets.h")
+#include "omniaqua.secrets.h"
 #else
-  #include "config.example.h"
+#include "config.example.h"
 #endif
+#if __has_include("omniaqua.cloud.secrets.h")
+#define OMNIAQUA_NUVEM
+#include "omniaqua.cloud.secrets.h"
+#include <WiFiClientSecureBearSSL.h>
+#endif
+#include "portal.h"
 
-// Instâncias de Rede
-WiFiClient espClient;
-PubSubClient mqttClient(espClient);
+constexpr uint8_t PIN_BOMBA_CA = D1, PIN_BOMBA_KH = D2, PIN_BOMBA_MG = D5;
+const uint8_t pins[] = {PIN_BOMBA_CA, PIN_BOMBA_KH, PIN_BOMBA_MG};
+struct Dose { char id[37]; int channel; unsigned duration; };
+void ack(const Dose &dose, const char *status);
+Dose pending[3], active{};
+unsigned count = 0;
+struct Seen { char id[37]; time_t expires; };
+Seen recent[32]{};
+#ifdef OMNIAQUA_NUVEM
+BearSSL::WiFiClientSecure transport;
+BearSSL::X509List raizBroker(NUVEM_CA);
+#else
+WiFiClient transport;
+#endif
+PubSubClient broker(transport);
+Ticker cutoff;
+volatile bool finished = false;
+char session[17];
+unsigned long lastAttempt = 0;
+unsigned long inicioWifi = 0;
+bool wifiConectou = false;
 
-// Variáveis de Controle Não-Bloqueante de Dosagem
-bool bombaLigada = false;
-unsigned long tempoFimDosagem = 0;
-unsigned long tempoInicioDosagem = 0;
-unsigned long duracaoExecutadaMs = 0;
-char comandoIdAtual[48] = {0};
-
-// Temporizador de reconexão MQTT sem travar o loop
-unsigned long ultimoTentativaMQTT = 0;
-
-// ========================================================
-// Protótipos de Funções
-// ========================================================
-void setupWiFi();
-void reconectaMQTT();
-void callbackMQTT(char* topic, byte* payload, unsigned int length);
-void publicaStatus(const char* comandoId, int idBomba, const char* status, unsigned long tempoMs);
-
-// ========================================================
-// SETUP
-// ========================================================
-void setup() {
-  Serial.begin(115200);
-  delay(100);
-  Serial.println();
-  Serial.println(F("========================================"));
-  Serial.println(F("   OmniAqua - Firmware ESP8266 v1.0    "));
-  Serial.println(F("========================================"));
-
-  // Configuração Segura dos Pinos
-  // Garante que o pino inicia em nível BAIXO (Bomba Desligada)
-  pinMode(PINO_BOMBA_1, OUTPUT);
-  digitalWrite(PINO_BOMBA_1, LOW);
-
-  setupWiFi();
-
-  // Configuração do Cliente MQTT
-  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-  mqttClient.setCallback(callbackMQTT);
-  mqttClient.setBufferSize(512); // Buffer suficiente para payloads JSON
-}
-
-// ========================================================
-// LOOP PRINCIPAL (Não-Bloqueante)
-// ========================================================
-void loop() {
-  // 1. Manutenção da Conexão Wi-Fi
-  if (WiFi.status() != WL_CONNECTED) {
-    setupWiFi();
-  }
-
-  // 2. Manutenção da Conexão MQTT (Tentativa a cada 5 segundos)
-  if (!mqttClient.connected()) {
-    unsigned long agora = millis();
-    if (agora - ultimoTentativaMQTT > 5000) {
-      ultimoTentativaMQTT = agora;
-      reconectaMQTT();
-    }
-  } else {
-    mqttClient.loop();
-  }
-
-  // 3. Gerenciamento do Motor via millis()
-  // Se o tempo da dosagem expirou, desliga o MOSFET e envia o ACK
-  if (bombaLigada && (millis() >= tempoFimDosagem)) {
-    digitalWrite(PINO_BOMBA_1, LOW);
-    bombaLigada = false;
-    duracaoExecutadaMs = millis() - tempoInicioDosagem;
-
-    Serial.printf("[BOMBA 1] Dosagem finalizada. Tempo real: %lu ms\n", duracaoExecutadaMs);
-    publicaStatus(comandoIdAtual, 1, "CONCLUIDO", duracaoExecutadaMs);
-  }
-}
-
-// ========================================================
-// Conexão Wi-Fi
-// ========================================================
-void setupWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-
-  Serial.printf("\n[WIFI] Conectando a %s ", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  int tentativas = 0;
-  while (WiFi.status() != WL_CONNECTED && tentativas < 25) {
-    delay(400);
-    Serial.print(".");
-    tentativas++;
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println(F("\n[WIFI] Conectado com sucesso!"));
-    Serial.printf("[WIFI] IP Obtido: %s | RSSI: %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-  } else {
-    Serial.println(F("\n[WIFI] Falha ao conectar. Tentará novamente no loop."));
-  }
-}
-
-// ========================================================
-// Reconexão MQTT com Last Will (LWT)
-// ========================================================
-void reconectaMQTT() {
-  Serial.print(F("[MQTT] Conectando ao Broker... "));
-
-  // Last Will: se a placa perder conexão abruptamente, o broker publica "offline"
-  bool conectado = false;
-  if (strlen(MQTT_USER) > 0) {
-    conectado = mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASS, TOPICO_LWT, 1, true, "offline");
-  } else {
-    conectado = mqttClient.connect(MQTT_CLIENT_ID, TOPICO_LWT, 1, true, "offline");
-  }
-
-  if (conectado) {
-    Serial.println(F("Conectado!"));
-    
-    // Notifica que o dispositivo está online com retain flag
-    mqttClient.publish(TOPICO_LWT, "online", true);
-
-    // Assina o tópico de comando de dosagem com QoS 1
-    mqttClient.subscribe(TOPICO_COMANDO, 1);
-    Serial.printf("[MQTT] Inscrito no tópico: %s\n", TOPICO_COMANDO);
-  } else {
-    Serial.printf("Falha. Codigo de erro rc=%d\n", mqttClient.state());
-  }
-}
-
-// ========================================================
-// Callback de Mensagens MQTT Recebidas
-// ========================================================
-void callbackMQTT(char* topic, byte* payload, unsigned int length) {
-  Serial.printf("\n[MQTT RX] Tópico: %s | Bytes: %u\n", topic, length);
-
-  // Copia o payload para um buffer seguro terminado em null
-  char jsonBuffer[512];
-  if (length >= sizeof(jsonBuffer)) {
-    Serial.println(F("[ERRO] Payload recebido maior que o buffer permitido."));
-    return;
-  }
-  memcpy(jsonBuffer, payload, length);
-  jsonBuffer[length] = '\0';
-
-  // Decodificação JSON
-  StaticJsonDocument<384> doc;
-  DeserializationError erro = deserializeJson(doc, jsonBuffer);
-  if (erro) {
-    Serial.printf("[ERRO] Falha ao desserializar JSON: %s\n", erro.c_str());
-    return;
-  }
-
-  const char* comandoId = doc["comando_id"];
-  int idBomba = doc["id_bomba"];
-  unsigned long tempoMs = doc["tempo_ms"];
-
-  if (!comandoId) {
-    Serial.println(F("[ERRO] Payload sem 'comando_id'. Descartando."));
-    return;
-  }
-
-  Serial.printf("[COMANDO] ID: %s | Bomba: %d | Tempo: %lu ms\n", comandoId, idBomba, tempoMs);
-
-  // 1. Validação de ID da Bomba
-  if (idBomba != 1) {
-    Serial.printf("[ERRO] Bomba %d não mapeada nesta unidade.\n", idBomba);
-    publicaStatus(comandoId, idBomba, "ERRO_BOMBA_NAO_ENCONTRADA", 0);
-    return;
-  }
-
-  // 2. Validação de Ocupação
-  if (bombaLigada) {
-    Serial.println(F("[AVISO] Bomba ocupada executando outra dosagem."));
-    publicaStatus(comandoId, idBomba, "ERRO_DISPOSITIVO_OCUPADO", 0);
-    return;
-  }
-
-  // 3. Validação de Parâmetros e Fail-Safe Máximo
-  if (tempoMs <= 0 || tempoMs > TEMPO_MAX_SEGURANCA_MS) {
-    Serial.printf("[SEGURANCA] Tempo solicitado (%lu ms) inválido ou acima do limite seguro (%d ms)!\n",
-                  tempoMs, TEMPO_MAX_SEGURANCA_MS);
-    publicaStatus(comandoId, idBomba, "ERRO_PARAMETRO_INVALIDO", 0);
-    return;
-  }
-
-  // 4. Execução Não-Bloqueante
-  strncpy(comandoIdAtual, comandoId, sizeof(comandoIdAtual) - 1);
-  tempoInicioDosagem = millis();
-  tempoFimDosagem = tempoInicioDosagem + tempoMs;
-  bombaLigada = true;
-  digitalWrite(PINO_BOMBA_1, HIGH);
-
-  Serial.printf("[BOMBA 1] Acionada por %lu ms...\n", tempoMs);
-}
-
-// ========================================================
-// Publicação de Confirmação (ACK) e Telemetria
-// ========================================================
-void publicaStatus(const char* comandoId, int idBomba, const char* status, unsigned long tempoMs) {
-  StaticJsonDocument<256> doc;
-  doc["comando_id"] = comandoId;
-  doc["id_bomba"] = idBomba;
+void ack(const Dose &dose, const char *status) {
+  StaticJsonDocument<192> doc;
+  doc["comando_id"] = dose.id;
+  doc["id_bomba"] = dose.channel;
   doc["status"] = status;
-  doc["tempo_executado_ms"] = tempoMs;
-  doc["rssi"] = WiFi.RSSI();
-  doc["uptime_s"] = millis() / 1000;
-
-  char saida[256];
-  size_t len = serializeJson(doc, saida);
-
-  if (mqttClient.publish(TOPICO_STATUS, (const uint8_t*)saida, len, false)) {
-    Serial.printf("[MQTT TX] Status publicado com sucesso: %s\n", status);
-  } else {
-    Serial.println(F("[ERRO] Falha ao publicar status MQTT."));
-  }
+  char output[192];
+  serializeJson(doc, output, sizeof(output));
+  broker.publish(TOPICO_STATUS, output);
 }
 
+void stopMotor() {
+  digitalWrite(pins[active.channel - 1], LOW);
+  if (!strcmp(active.id, "serial")) digitalWrite(PIN_BOMBA_KH, LOW);
+  finished = true;
+}
+
+void receive(char*, byte* bytes, unsigned length) {
+  StaticJsonDocument<512> doc;
+  if (deserializeJson(doc, bytes, length)) return;
+  const char *id = doc["commandId"] | "";
+  if (strlen(id) != 36 || strcmp(doc["session"] | "", session)) return;
+  Dose dose{};
+  strcpy(dose.id, id);
+  dose.channel = doc["id_bomba"] | 0;
+  dose.duration = doc["tempo_ms"] | 0U;
+  time_t now = time(nullptr), issued = doc["timestamp"] | 0L;
+  if (now < 1700000000 || issued > now + 2 || issued < now - 15) return;
+  if (dose.channel < 1 || dose.channel > 3 || !dose.duration || dose.duration > TEMPO_MAX_SEGURANCA_MS) {
+    ack(dose, "ERRO_PARAMETRO_INVALIDO");
+    return;
+  }
+  Seen *slot = nullptr;
+  for (auto &entry : recent) {
+    if (entry.expires < now) slot = &entry;
+    else if (!strcmp(entry.id, id)) return;
+  }
+  if (!slot || count == 3) { ack(dose, "ERRO_FILA_CHEIA"); return; }
+  strcpy(slot->id, id);
+  slot->expires = issued + 15;
+  pending[count++] = dose;
+}
+
+void setup() {
+  for (auto pin : pins) { digitalWrite(pin, LOW); pinMode(pin, OUTPUT); }
+  Serial.begin(115200);
+  WiFi.persistent(false);
+  carregarRede();
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(rede.ssid.c_str(), rede.senha.c_str());
+  inicioWifi = millis();
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+#ifdef OMNIAQUA_NUVEM
+  transport.setTrustAnchors(&raizBroker);
+  broker.setServer(NUVEM_HOST, NUVEM_PORTA);
+#else
+  broker.setServer(rede.host.c_str(), rede.porta);
+#endif
+  broker.setCallback(receive);
+  broker.setBufferSize(512);
+}
+
+void loop() {
+  if (portalAtivo) {
+    dnsPortal.processNextRequest();
+    portal.handleClient();
+    if (reiniciarEm && (long)(millis() - reiniciarEm) >= 0) ESP.restart();
+    return;
+  }
+
+  if (!wifiConectou && WiFi.status() == WL_CONNECTED) {
+    wifiConectou = true;
+    Serial.printf("Wi-Fi conectado. IP: %s\n", WiFi.localIP().toString().c_str());
+#ifndef OMNIAQUA_NUVEM
+    if (!rede.host.length()) Serial.println("Servidor MQTT ainda nao configurado.");
+#endif
+  }
+  if (!wifiConectou && millis() - inicioWifi >= 25000) {
+    if (abrirPortal()) return;
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(rede.ssid.c_str(), rede.senha.c_str());
+    inicioWifi = millis();
+  }
+  bool connected = WiFi.status() == WL_CONNECTED && broker.connected();
+  if (finished) {
+    finished = false;
+    if (connected && strcmp(active.id, "serial")) ack(active, "CONCLUIDO");
+    active.channel = 0;
+  }
+  while (Serial.available()) {
+    int comando = Serial.read();
+    if (active.channel || count) continue;
+    if (comando == 'C') {
+      if (connected && broker.publish(TOPICO_LWT, "offline", true)) broker.disconnect();
+      transport.stop();
+      if (abrirPortal()) return;
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(rede.ssid.c_str(), rede.senha.c_str());
+      inicioWifi = millis();
+      wifiConectou = false;
+      return;
+    }
+    if (comando != 'T') continue;
+    active = Dose{"serial", 1, 1000};
+    digitalWrite(PIN_BOMBA_CA, HIGH);
+    digitalWrite(PIN_BOMBA_KH, HIGH);
+    cutoff.once_ms(active.duration, stopMotor);
+  }
+  if (!connected) {
+    count = 0;
+    if (active.channel && strcmp(active.id, "serial")) {
+      cutoff.detach();
+      digitalWrite(pins[active.channel - 1], LOW);
+      active.channel = 0;
+      finished = false;
+    }
+    if (WiFi.status() != WL_CONNECTED) transport.stop();
+    if (active.channel) return;
+#ifdef OMNIAQUA_NUVEM
+    const char *usuario = NUVEM_USUARIO, *senha = NUVEM_SENHA;
+    const bool servidorConfigurado = true;
+#else
+    const char *usuario = rede.usuario.c_str(), *senha = rede.senhaMqtt.c_str();
+    const bool servidorConfigurado = rede.host.length() > 0;
+#endif
+    if (servidorConfigurado && WiFi.status() == WL_CONNECTED &&
+        time(nullptr) > 1700000000 && millis() - lastAttempt >= 3000) {
+      lastAttempt = millis();
+      if (broker.connect(MQTT_CLIENT_ID, usuario, senha, TOPICO_LWT, 1, true, "offline")) {
+        snprintf(session, sizeof(session), "%08x%08x", (unsigned)os_random(), (unsigned)os_random());
+        if (broker.subscribe(TOPICO_COMANDO, 0)) broker.publish(TOPICO_LWT, session, true);
+      }
+    }
+    return;
+  }
+  if (!broker.loop()) return;
+  if (!active.channel && count) {
+    active = pending[0];
+    for (unsigned i = 1; i < count; i++) pending[i-1] = pending[i];
+    count--;
+    digitalWrite(pins[active.channel - 1], HIGH);
+    cutoff.once_ms(active.duration, stopMotor);
+  }
+}

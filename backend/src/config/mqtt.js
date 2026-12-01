@@ -11,6 +11,7 @@ const topicCommand = process.env.MQTT_TOPIC_COMMAND || "omniaqua/bombas/comando"
 const topicStatus = process.env.MQTT_TOPIC_STATUS || "omniaqua/bombas/status";
 const topicLwt = process.env.MQTT_TOPIC_LWT || "omniaqua/dispositivo/status";
 
+let session = "";
 let statusDispositivo = "desconhecido";
 let ultimaAtualizacao = null;
 
@@ -28,7 +29,9 @@ export function obterStatusDispositivo() {
 
 export const mqttClient = mqtt.connect(brokerUrl, {
   clientId: process.env.MQTT_CLIENT_ID || `OmniAqua_Backend_${Math.random().toString(16).slice(2, 8)}`,
+  ca: process.env.MQTT_CA_PEM?.replace(/\\n/g, "\n"),
   clean: true,
+  queueQoSZero: false,
   reconnectPeriod: 3000,
   connectTimeout: 5000,
   username: process.env.MQTT_USERNAME || undefined,
@@ -36,7 +39,7 @@ export const mqttClient = mqtt.connect(brokerUrl, {
 });
 
 mqttClient.on("connect", () => {
-  console.log(`[MQTT] Conectado ao Broker em ${brokerUrl}`);
+  console.log("[MQTT] Conectado ao broker.");
 
   // Inscrição nos tópicos de feedback e status
   mqttClient.subscribe([topicStatus, topicLwt], { qos: 1 }, (err) => {
@@ -52,7 +55,11 @@ mqttClient.on("message", async (topic, message) => {
   const payloadStr = message.toString();
 
   if (topic === topicLwt) {
-  const status = payloadStr.trim().toLowerCase();
+  const presenca = payloadStr.trim().toLowerCase();
+  if (!/^[a-f0-9]{16}$/.test(presenca) && presenca !== "offline") return;
+
+  session = presenca === "offline" ? "" : presenca;
+  const status = session ? "online" : "offline";
 
   if (status === "online" || status === "offline") {
     statusDispositivo = status;
@@ -108,11 +115,13 @@ if (topic === topicStatus) {
 
 // Invalida o estado conhecido quando a conexão é perdida.
 mqttClient.on("close", () => {
+  session = "";
   statusDispositivo = "desconhecido";
   ultimaAtualizacao = null;
 });
 
 mqttClient.on("offline", () => {
+  session = "";
   statusDispositivo = "desconhecido";
   ultimaAtualizacao = null;
 });
@@ -143,6 +152,8 @@ export function publicarComando(
     }
 
     const payload = JSON.stringify({
+      commandId: comandoId,
+      session,
       comando_id: comandoId,
       id_bomba: Number(idBomba),
       tempo_ms: Number(tempoMs),
@@ -163,7 +174,7 @@ export function publicarComando(
       mqttClient.publish(
         topicCommand,
         payload,
-        { qos: 1 },
+        { qos: 0, retain: false },
         erro => {
           clearTimeout(timeout);
 

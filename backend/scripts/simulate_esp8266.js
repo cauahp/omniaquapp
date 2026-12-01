@@ -1,116 +1,60 @@
-/**
- * OmniAqua - Simulador de Hardware ESP8266 (Mock de Bancada)
- * 
- * Este script emula o comportamento do firmware da placa ESP8266 via MQTT.
- * Permite que os desenvolvedores de Backend e Frontend testem o fluxo
- * completo de ponta a ponta sem precisar da placa física conectada.
- * 
- * Uso:
- *   node backend/scripts/simulate_esp8266.js
- */
-
+import "dotenv/config";
 import mqtt from "mqtt";
+import { randomBytes } from "node:crypto";
 
-const BROKER_URL = process.env.MQTT_BROKER_URL || "mqtt://localhost:1883";
-const TOPICO_COMANDO = "omniaqua/bombas/comando";
-const TOPICO_STATUS = "omniaqua/bombas/status";
-const TOPICO_LWT = "omniaqua/dispositivo/status";
-
-console.log("=================================================");
-console.log("  [SIMULADOR ESP8266] Iniciando dispositivo virtual...");
-console.log("=================================================");
-
-const client = mqtt.connect(BROKER_URL, {
-  clientId: "OmniAqua_ESP8266_Simulator",
-  will: {
-    topic: TOPICO_LWT,
-    payload: "offline",
-    qos: 1,
-    retain: true,
-  },
+const command = process.env.MQTT_TOPIC_COMMAND || "omniaqua/bombas/comando";
+const status = process.env.MQTT_TOPIC_STATUS || "omniaqua/bombas/status";
+const presence = process.env.MQTT_TOPIC_LWT || "omniaqua/dispositivo/status";
+const client = mqtt.connect(process.env.MQTT_BROKER_URL || "mqtt://localhost:1883", {
+  clean: true, queueQoSZero: false, username: process.env.MQTT_USERNAME,
+  password: process.env.MQTT_PASSWORD,
+  will: { topic: presence, payload: "offline", qos: 1, retain: true }
 });
-
-let startTime = Date.now();
-let bombaEmExecucao = false;
-
-client.on("connect", () => {
-  console.log(`[SIMULADOR ESP8266] Conectado ao broker MQTT em ${BROKER_URL}`);
-
-  // Envia disponibilidade LWT (online)
-  client.publish(TOPICO_LWT, "online", { qos: 1, retain: true });
-
-  // Assina os comandos
-  client.subscribe(TOPICO_COMANDO, { qos: 1 }, (err) => {
-    if (err) {
-      console.error("[SIMULADOR ESP8266] Falha ao assinar tópico de comando:", err);
-    } else {
-      console.log(`[SIMULADOR ESP8266] Pronto! Aguardando comandos em: ${TOPICO_COMANDO}`);
-    }
-  });
-});
-
-client.on("message", (topic, message) => {
-  if (topic !== TOPICO_COMANDO) return;
-
-  try {
-    const payload = JSON.parse(message.toString());
-    console.log("\n-------------------------------------------------");
-    console.log("[SIMULADOR ESP8266] Comando recebido!");
-    console.log(`  - Comando ID : ${payload.comando_id}`);
-    console.log(`  - Bomba ID   : ${payload.id_bomba}`);
-    console.log(`  - Duração    : ${payload.tempo_ms} ms`);
-
-    const { comando_id, id_bomba, tempo_ms } = payload;
-
-    // Validação de ocupação
-    if (bombaEmExecucao) {
-      console.warn("[SIMULADOR ESP8266] AVISO: Bomba já está dosando. Rejeitando comando.");
-      enviarAck(comando_id, id_bomba, "ERRO_DISPOSITIVO_OCUPADO", 0);
-      return;
-    }
-
-    // Validação de segurança
-    if (!tempo_ms || tempo_ms <= 0 || tempo_ms > 30000) {
-      console.warn("[SIMULADOR ESP8266] SEGURANÇA: Tempo de acionamento inválido!");
-      enviarAck(comando_id, id_bomba, "ERRO_PARAMETRO_INVALIDO", 0);
-      return;
-    }
-
-    // Inicia simulação de acionamento
-    bombaEmExecucao = true;
-    console.log(`⚡ [SIMULADOR ESP8266] Pino D1 (GPIO 5) -> HIGH (Bomba ${id_bomba} LIGADA)`);
-
-    setTimeout(() => {
-      console.log(`🛑 [SIMULADOR ESP8266] Pino D1 (GPIO 5) -> LOW (Bomba ${id_bomba} DESLIGADA)`);
-      bombaEmExecucao = false;
-      enviarAck(comando_id, id_bomba, "CONCLUIDO", tempo_ms);
-    }, tempo_ms);
-
-  } catch (error) {
-    console.error("[SIMULADOR ESP8266] Erro ao decodificar JSON:", error.message);
-  }
-});
-
-function enviarAck(comandoId, idBomba, status, tempoExecutadoMs) {
-  const uptime = Math.floor((Date.now() - startTime) / 1000);
-  const ackPayload = {
-    comando_id: comandoId,
-    id_bomba: Number(idBomba),
-    status: status,
-    tempo_executado_ms: tempoExecutadoMs,
-    rssi: -58,
-    uptime_s: uptime,
-  };
-
-  client.publish(TOPICO_STATUS, JSON.stringify(ackPayload), { qos: 1 }, (err) => {
-    if (err) {
-      console.error("[SIMULADOR ESP8266] Erro ao publicar ACK:", err);
-    } else {
-      console.log(`[SIMULADOR ESP8266] Confirmação (ACK) enviada para ${TOPICO_STATUS}:`, ackPayload);
-    }
-  });
+let session, timer;
+const queue = [];
+const recent = new Map();
+function ack(dose, result) {
+  client.publish(status, JSON.stringify({ comando_id: dose.commandId, id_bomba: dose.id_bomba, status: result }));
 }
-// Informa o desligamento antes de encerrar o simulador.
+function run() {
+  if (timer || !queue.length) return;
+  const dose = queue.shift();
+  console.log("Ligada", ["CA", "KH", "MG"][dose.id_bomba - 1], dose.commandId);
+  timer = setTimeout(() => {
+    timer = undefined;
+    ack(dose, "CONCLUIDO");
+    run();
+  }, dose.tempo_ms);
+}
+client.on("connect", () => {
+  session = randomBytes(8).toString("hex");
+  client.subscribe(command, { qos: 0 }, err => {
+    if (!err) client.publish(presence, session, { retain: true });
+  });
+});
+client.on("close", () => {
+  session = undefined;
+  clearTimeout(timer);
+  timer = undefined;
+  queue.length = 0;
+  recent.clear();
+});
+client.on("message", (topic, bytes) => {
+  let dose;
+  try { dose = JSON.parse(bytes); } catch { return; }
+  if (!dose || !session || dose.session !== session || typeof dose.commandId !== "string" || dose.commandId.length !== 36) return;
+  const now = Math.floor(Date.now()/1000);
+  if (!Number.isInteger(dose.timestamp) || dose.timestamp < now - 15 || dose.timestamp > now + 2) return;
+  for (const [id, expiry] of recent) if (expiry < now) recent.delete(id);
+  if (recent.has(dose.commandId)) return;
+  if (![1,2,3].includes(dose.id_bomba) || !Number.isInteger(dose.tempo_ms) ||
+      dose.tempo_ms < 1 || dose.tempo_ms > 30000) return ack(dose, "ERRO_PARAMETRO_INVALIDO");
+  if (queue.length >= 3 || recent.size >= 32) return ack(dose, "ERRO_FILA_CHEIA");
+  recent.set(dose.commandId, dose.timestamp + 15);
+  queue.push(dose);
+  run();
+});
+
 let encerrando = false;
 
 function desligarSimulador() {
@@ -126,7 +70,7 @@ function desligarSimulador() {
   }, 3000);
 
   client.publish(
-    TOPICO_LWT,
+    presence,
     "offline",
     { qos: 1, retain: true },
     (erro) => {

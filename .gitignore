@@ -17,7 +17,7 @@ pnpm-debug.log*
 *.pem
 *.key
 
-# Credenciais do Firmware (mantém config.example.h, ignora config.h com Wi-Fi/senhas reais)
+# Credenciais do Firmware (mantém config.example.h, ignora omniaqua.secrets.h com Wi-Fi/senhas reais)
 firmware/**/config.h
 *.secrets.h
 
@@ -52,3 +52,4 @@ ehthumbs.db
 desktop.ini
 $RECYCLE.BIN/
 
+/dist/

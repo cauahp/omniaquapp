@@ -89,7 +89,7 @@ docker compose up -d
 
 Isso inicializa automaticamente:
 - **Broker MQTT (Eclipse Mosquitto):** Porta `1883`
-- **Banco PostgreSQL 16:** Porta `5432` com as tabelas e dados iniciais já populados via [`backend/database/schema.sql`](./backend/database/schema.sql)
+- **Banco PostgreSQL 16:** Porta local `127.0.0.1:15432` com as tabelas e dados iniciais já populados via [`backend/database/schema.sql`](./backend/database/schema.sql)
 
 ---
 
@@ -145,11 +145,11 @@ O simulador conecta ao Mosquitto, recebe os comandos de dosagem via MQTT, emula 
 ### 6. Gravar o Firmware no ESP8266 Físico
 
 1. Acesse o diretório `firmware/omniaqua_esp8266/`.
-2. Duplique o arquivo `config.example.h` e renomeie a cópia para `config.h`:
+2. Duplique o arquivo `config.example.h` e renomeie a cópia para `omniaqua.secrets.h`:
    ```bash
-   cp config.example.h config.h
+   cp config.example.h omniaqua.secrets.h
    ```
-3. Abra o `config.h` e insira o SSID/senha do seu Wi-Fi e o IP da sua máquina com o Broker MQTT (o arquivo `config.h` já está protegido pelo `.gitignore`).
+3. Abra o `omniaqua.secrets.h` e insira o SSID/senha do seu Wi-Fi e o IP da sua máquina com o Broker MQTT (o arquivo `omniaqua.secrets.h` já está protegido pelo `.gitignore`).
 4. Abra `omniaqua_esp8266.ino` na Arduino IDE ou abra a pasta `firmware/` no PlatformIO.
 5. Bibliotecas necessárias: `PubSubClient` e `ArduinoJson` (já configuradas no `platformio.ini`).
 6. Conecte a placa via USB e faça o upload para a porta COM correspondente.
@@ -165,3 +165,49 @@ O simulador conecta ao Mosquitto, recebe os comandos de dosagem via MQTT, emula 
 
 ## 📄 Licença
 Distribuído sob a licença [MIT](LICENSE).
+## Trocar a rede Wi-Fi da ESP8266
+
+Grave o sketch `firmware/omniaqua_esp8266/omniaqua_esp8266.ino` uma vez com o
+suporte ao portal. Depois, para trocar de rede, abra o Monitor Serial em
+115200 e envie `C` com as bombas ociosas. Se o Wi-Fi salvo não conectar
+durante os primeiros 25 segundos, a placa também tenta abrir o portal.
+
+Conecte o celular à rede `OmniAqua-…`, usando a senha exibida no Monitor
+Serial. Para usar uma senha conhecida em campo, defina `SENHA_PORTAL` como
+uma string de 8 a 63 caracteres no `omniaqua.secrets.h` local antes da gravação.
+Abra `http://192.168.4.1/` ou use o link em **Configurar Wi-Fi da ESP** no
+painel. Escolha o Wi-Fi, informe a senha e toque em **Salvar Wi-Fi**. A placa
+grava a configuração e reinicia. Durante o portal, a placa fica fora do MQTT.
+
+Na primeira configuração da bancada, abra **Configurações avançadas** e
+informe o IP ou nome do Mosquitto. A porta padrão é 1883. Use usuário e senha
+se o servidor exigir. Para trocar só o Wi-Fi, mantenha o endereço em branco
+para preservar os dados MQTT já gravados. É possível salvar só o Wi-Fi
+antes de definir o servidor, mas a dosagem pelo painel depende do MQTT.
+
+Em cada local, a ESP precisa de Wi-Fi de 2,4 GHz, acesso ao Mosquitto e
+sincronização de horário via NTP. Se levar o notebook que roda o Mosquitto,
+use o IP dele na rede do local. Redes com login institucional, portal de
+acesso ou isolamento entre aparelhos podem exigir uma rede IoT autorizada
+pelo campus ou um hotspot para a demonstração.
+
+## Instalação na nuvem para um equipamento
+
+O Dockerfile da raiz publica painel e API no mesmo endereço HTTPS. Uma instância Node mantém a sessão MQTT e o agendador de Recife. Os dados ficam no Neon. O painel pede o login do operador deste equipamento. Para esta instalação, entregue ao operador o endereço do painel, o login e a senha do Wi-Fi de configuração impressa na etiqueta.
+
+1. Crie um projeto PostgreSQL **Free** no Neon. Use um banco destinado ao OmniAqua. Guarde a string de conexão nos segredos do serviço de hospedagem e use `sslmode=verify-full`. O serviço aplica o schema no início e preserva os dados existentes.
+2. Crie um broker privado **EMQX Cloud Serverless** com **Spend Limit 0**. Anote o hostname TLS, a porta e baixe o certificado CA. Crie dois usuários distintos com autorização por tópico, negando os demais acessos. A API publica em `omniaqua/bombas/comando` e lê `omniaqua/bombas/status` e `omniaqua/dispositivo/status`. A ESP lê comandos e publica nos dois tópicos de status.
+3. Em um projeto **Sandbox** no Northflank, use um serviço combinado com **uma réplica**, o Dockerfile e o contexto de build na raiz deste código. Publique a porta HTTP interna 3000 com HTTPS gerenciado. Configure os segredos abaixo antes de iniciar. Use uma verificação TCP na porta 3000 caso configure uma sonda de saúde. Use estratégia de substituição sem sobreposição das réplicas para manter um único agendador.
+4. Copie `firmware/omniaqua_esp8266/nuvem.example.h` para `omniaqua.cloud.secrets.h` na mesma pasta. Preencha os valores do usuário MQTT da ESP e cole a CA em PEM entre os parênteses do literal. Escolha uma senha de portal exclusiva e entregue-a na etiqueta. Grave o sketch uma vez. Essa versão exibe somente os campos Wi-Fi e usa o broker provisionado mesmo que haja um endereço antigo salvo na placa.
+5. Ligue o equipamento. Se a rede salva estiver indisponível, o portal abre após cerca de 25 segundos. Conecte-se à rede OmniAqua pelo celular, escolha o Wi-Fi de 2,4 GHz e salve. Em outra rede, abra o painel, entre com o login e confira o indicador Online. Na bancada com água, valide uma dose manual e uma agendada com o painel fechado. Confira a confirmação no histórico e o volume coletado.
+
+| Variável do serviço | Valor |
+|---|---|
+| DATABASE_URL | URL privada do Neon com verificação TLS |
+| MQTT_BROKER_URL | mqtts://HOST:8883 (use a porta informada pelo broker) |
+| MQTT_USERNAME e MQTT_PASSWORD | Credenciais exclusivas da API |
+| MQTT_CA_PEM | CA do broker em PEM quando necessária, aceita quebras de linha ou a sequência literal de barra invertida e n |
+| PAINEL_USUARIO e PAINEL_SENHA | Login do operador e senha aleatória de pelo menos 20 caracteres |
+| TZ_AGENDAMENTOS | America/Recife |
+
+O navegador acessa a API na mesma origem, em `/api`. Esta implantação atende um aquário por instalação. O broker e o agendador precisam estar disponíveis no horário da dose. Acompanhe as cotas dos planos gratuitos, principalmente se deixar o painel visível continuamente.

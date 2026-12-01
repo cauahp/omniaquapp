@@ -22,6 +22,26 @@ import {
 } from "./scheduleService.js";
 
 let executando = false;
+let horariosAtivos;
+let versaoHorarios = 0;
+let atualizadoEm = 0;
+
+export function invalidarHorarios() {
+  versaoHorarios++;
+  horariosAtivos = undefined;
+}
+
+async function temHorarioProgramado(horario) {
+  // As rotas invalidam imediatamente. A revisão horária inclui edições externas.
+  if (!horariosAtivos || Date.now() - atualizadoEm >= 3600000) {
+    const versao = versaoHorarios;
+    const { rows } = await pool.query("SELECT DISTINCT horario FROM agendamentos WHERE ativo");
+    if (versao !== versaoHorarios) return true;
+    horariosAtivos = new Set(rows.map(item => item.horario));
+    atualizadoEm = Date.now();
+  }
+  return horariosAtivos.has(horario);
+}
 
 // Registra dosagens programadas no histórico.
 async function registrarDosagem(
@@ -66,6 +86,8 @@ export function inicializarAgendador() {
         horario,
         diaSemana
       } = obterHorarioAtual();
+
+      if (!await temHorarioProgramado(horario)) return;
 
       const result = await pool.query(
         `SELECT

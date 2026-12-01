@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+import { protegerPainel, validarAmbienteNuvem } from "./config/nuvem.js";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -14,7 +16,13 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 // Middlewares
-app.use(cors());
+const nuvem = process.env.NODE_ENV === "production";
+if (nuvem) {
+  validarAmbienteNuvem(process.env);
+  app.use(protegerPainel(process.env.PAINEL_USUARIO, process.env.PAINEL_SENHA));
+} else {
+  app.use(cors());
+}
 app.use(express.json());
 
 // Rota de Healthcheck
@@ -24,6 +32,7 @@ app.get("/health", (req, res) => {
 
 // Rotas da API
 app.use("/api", pumpRoutes);
+if (nuvem) app.use(express.static(fileURLToPath(new URL("../../dist/", import.meta.url))));
 
 // Inicialização do Servidor
 app.listen(port, async () => {
